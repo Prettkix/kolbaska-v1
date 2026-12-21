@@ -1,0 +1,48 @@
+name: Build kolbaska Windows client
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch pinned DDNet and bundled libraries
+        shell: pwsh
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/ddnet/ddnet.git
+          git -C upstream fetch --depth 1 origin 68e68f5ef5b0b045944ee5b218aadf87f51b41fa
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C upstream checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C upstream submodule update --init --recursive --depth 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Apply kolbaska patch
+        run: python patch_client.py upstream
+      - name: Configure
+        run: cmake -S upstream -B upstream/build -G "Visual Studio 17 2022" -A x64 -DPREFER_BUNDLED_LIBS=ON -DVULKAN=OFF -DVIDEORECORDER=OFF -DAUTOUPDATE=OFF -DINFORM_UPDATE=OFF -DTOOLS=OFF -DCLIENT=ON -DSERVER=ON
+      - name: Compile and package
+        run: cmake --build upstream/build --config Release --target package_zip --parallel 2
+      - name: Prepare distributable
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem upstream/build -Filter 'DDNet*.zip' | Select-Object -First 1
+          if (!$zip) { throw 'DDNet package not found' }
+          Expand-Archive $zip.FullName -DestinationPath stage
+          $exe = Get-ChildItem stage -Recurse -Filter DDNet.exe | Select-Object -First 1
+          if (!$exe) { throw 'Missing DDNet.exe' }
+          $dir = $exe.Directory.FullName
+          if (!(Test-Path "$dir/DDNet-Server.exe") -or !(Test-Path "$dir/data")) { throw 'Missing game resources or server' }
+          Set-Content -Encoding ascii "$dir/kolbaska-build.txt" 'kolbaska-v1-68e68f5'
+          Set-Content -Encoding ascii "$dir/storage.cfg" @('add_path $CURRENTDIR','add_path $DATADIR')
+          Compress-Archive -Path "$dir/*" -DestinationPath kolbaska-win64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kolbaska-win64
+          path: kolbaska-win64.zip
+          if-no-files-found: error
